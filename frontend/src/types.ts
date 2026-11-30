@@ -17,6 +17,48 @@ export type HealthResponse = {
   capabilities: BackendCapabilities;
 };
 
+/** Message sent between participants over LiveKit reliable data (topic "vaanisetu"). */
+export type MessageSource = "speech" | "sign" | "text";
+
+export type ChatMessage = {
+  type: "message";
+  id: string;
+  sender_name: string;
+  source: MessageSource;
+  original_text: string;
+  source_language_code: string;
+  confidence?: number;
+  ts: string;
+};
+
+/** One line in the local, in-memory transcript. */
+export type TranscriptEntry = {
+  id: string;
+  speaker: string;
+  is_local: boolean;
+  source: MessageSource;
+  original_text: string;
+  source_language_code: string;
+  english_text?: string;
+  confidence?: number;
+  ts: string;
+};
+
+export type OutputMode = "captions" | "audio" | "both";
+export type CaptionSize = "S" | "M" | "L" | "XL";
+
+export type Preferences = {
+  display_name: string;
+  input_methods: MessageSource[];
+  output_mode: OutputMode;
+  output_language: string;
+  input_language: string;
+  speech_rate: number;
+  caption_size: CaptionSize;
+  high_contrast: boolean;
+  auto_send_signs: boolean;
+};
+
 export type AgentStatus =
   | "success"
   | "partial"

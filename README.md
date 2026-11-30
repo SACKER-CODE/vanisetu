@@ -32,4 +32,19 @@ npm run dev
 Open http://localhost:5173. Capability badges show **Live** / **Not configured** per configured key,
 or **Unavailable** if the backend can't be reached.
 
+### Tests
+
+```bash
+cd frontend
+npm test
+```
+
+On Windows, run this from a path with an uppercase drive letter (`D:\...`, not `d:\...`); Vitest loads
+duplicate modules on a lowercase drive and every suite fails with "Cannot read properties of undefined (reading 'config')".
+
+### Testing a call on one machine
+
+Open http://localhost:5173 in a normal window and in an incognito window. Use a different name in each.
+Start a call in one, join with the code in the other. Use headphones to avoid audio feedback.
+
 API keys live only in `backend/.env` (git-ignored). Never put a secret in frontend code.
