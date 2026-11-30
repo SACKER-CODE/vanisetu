@@ -31,6 +31,7 @@ import Button from "../components/Button";
 import HoldButton from "../components/HoldButton";
 import MessagePanel from "../components/MessagePanel";
 import PreferencesForm from "../components/PreferencesForm";
+import SignControl from "../components/SignControl";
 import { useAnnouncer } from "../delivery/announcer";
 import { CaptionBox, languageName } from "../delivery/captions";
 import { TtsQueue, type TtsState } from "../delivery/ttsQueue";
@@ -296,6 +297,7 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
   const latestReceived = [...entries].reverse().find((e) => !e.is_local);
   const showSpeech = prefs.input_methods.includes("speech");
   const showText = prefs.input_methods.includes("text");
+  const showSign = prefs.input_methods.includes("sign");
 
   return (
     <div className="mx-auto flex max-w-7xl flex-col gap-4 p-3 sm:p-4">
@@ -428,6 +430,17 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
                     </p>
                   )}
                 </div>
+              )}
+
+              {showSign && (
+                <SignControl
+                  cameraTrack={localCam?.publication.track?.mediaStreamTrack ?? null}
+                  orch={orch}
+                  canSend={canSend}
+                  disabledReason={disabledReason}
+                  autoSend={prefs.auto_send_signs}
+                  onHoldingChange={(h) => tts.setHolding(h)}
+                />
               )}
 
               <div role="toolbar" aria-label="Call controls" className="flex flex-wrap gap-2">

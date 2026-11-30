@@ -57,6 +57,24 @@ Start a call in one, join with the code in the other. Use headphones to avoid au
   30%. Both return afterwards. If you change the mic yourself during playback, your choice is kept. Headphones are still recommended.
 - **Repeat slowly** asks Sarvam for pace 0.75 × your speech rate. It is real slower speech, not just a slower playback rate.
 
+## ISL Teach Mode (Limited prototype)
+
+> **Sign recognition: Limited prototype.** Recognises only the phrases this user has taught on this device. It is
+> not a general ISL translator and has not been validated with fluent Deaf signers. A general model trained with
+> Deaf ISL users is our next phase.
+
+- MediaPipe Hand Landmarker (2 hands) runs **in the browser**. Video frames never leave the device; only the
+  recognised phrase text is sent. The WASM runtime and model are served locally (`public/mediapipe`, `public/models`).
+- Features: wrist-relative, scale-normalised landmarks (z down-weighted), presence flags, and wrist position. Empty
+  frames are trimmed, then each sample is resampled to 32 frames.
+- Classifier: k-NN (k = 3). The rejection threshold is the 95th percentile of leave-one-out correct-match distances ×
+  1.2. A distance above the threshold returns "I don't recognise that sign", and confidence below 0.6 returns
+  "Please sign again". **Nothing but a recognised sign is ever sent.**
+- Samples are stored in `localStorage` (`vaanisetu.isl.samples.v1`) as compact vectors only, with Export, Import
+  and Delete all.
+- To become a real model: consented data from fluent Deaf ISL signers, evaluation on signers held out from training,
+  face and body landmarks, and a temporal neural model.
+
 ## Provider notes (verified against docs.sarvam.ai, 2026-11-30)
 
 - Speech-to-text: `POST /speech-to-text`, model `saaras:v4`, `language_code` or `unknown` (auto-detect).

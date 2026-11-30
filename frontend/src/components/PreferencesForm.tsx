@@ -5,7 +5,7 @@ import type { CaptionSize, MessageSource, OutputMode } from "../types";
 const INPUTS: { value: MessageSource; label: string; note?: string }[] = [
   { value: "speech", label: "Voice" },
   { value: "text", label: "Typing" },
-  { value: "sign", label: "Sign (taught phrases)", note: "Available after Teach Mode is built (Phase 3)." },
+  { value: "sign", label: "Sign (taught phrases)", note: "Limited prototype: recognises only phrases you teach on this device." },
 ];
 
 const OUTPUTS: { value: OutputMode; label: string }[] = [
@@ -63,7 +63,6 @@ export default function PreferencesForm({ compact = false, idPrefix = "pref" }: 
               type="checkbox"
               className="h-5 w-5"
               checked={prefs.input_methods.includes(i.value)}
-              disabled={i.value === "sign"}
               onChange={() => toggleInput(i.value)}
             />
             <span>
@@ -73,6 +72,18 @@ export default function PreferencesForm({ compact = false, idPrefix = "pref" }: 
           </label>
         ))}
       </fieldset>
+
+      {prefs.input_methods.includes("sign") && (
+        <label className="flex min-h-11 items-center gap-3">
+          <input
+            type="checkbox"
+            className="h-5 w-5"
+            checked={prefs.auto_send_signs}
+            onChange={(e) => update({ auto_send_signs: e.target.checked })}
+          />
+          Auto-send a recognised sign after 2 seconds (you can cancel)
+        </label>
+      )}
 
       <div className="space-y-1">
         <label htmlFor={id("input-lang")} className="block font-semibold">

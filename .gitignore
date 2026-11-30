@@ -11,3 +11,6 @@ __pycache__/
 node_modules/
 dist/
 *.tsbuildinfo
+
+# generated: copied from node_modules by scripts/copy-mediapipe.mjs
+frontend/public/mediapipe/

@@ -5,7 +5,8 @@
 import { recognizeSpeech } from "../agents/speechRecognition";
 import { translateText } from "../agents/translation";
 import type { TtsQueue } from "../delivery/ttsQueue";
-import type { AiStatus, ChatMessage, MessageSource, Preferences, TranscriptEntry } from "../types";
+import type { SignResult } from "../agents/signRecognition";
+import type { AgentResult, AiStatus, ChatMessage, MessageSource, Preferences, TranscriptEntry } from "../types";
 
 export const DATA_TOPIC = "vaanisetu";
 export const MAX_TEXT_LENGTH = 2000;
@@ -143,6 +144,17 @@ export class Orchestrator {
 
   async sendText(text: string): Promise<void> {
     await this.send("text", text, this.d.getPrefs().input_language);
+  }
+
+  /**
+   * Sign Recognition Agent result. Only `success` (recognised) is ever sent; anything else
+   * stays with the signer. Taught phrases are English labels, so they are sent as en-IN.
+   */
+  async sendSign(result: AgentResult<SignResult>): Promise<boolean> {
+    if (result.status !== "success" || !result.result) return false;
+    await this.send("sign", result.result.recognized_text, "en-IN", result.confidence);
+    this.d.setStatus("done", `Sent sign: "${result.result.recognized_text}"`);
+    return true;
   }
 
   /** Push-to-talk clip: Speech Recognition Agent -> send original text + source language. */
