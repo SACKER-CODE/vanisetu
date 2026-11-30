@@ -94,7 +94,7 @@ flowchart TD
 - **Video/audio transport:** LiveKit Cloud. The call never waits on AI.
 - **Speech:** push-to-talk records a short clip in the browser, encodes it as **16 kHz mono 16-bit PCM WAV in the browser**, sends it to the backend, which calls Sarvam's REST speech-to-text. (No streaming today. Browser-side WAV encoding avoids codec mismatches.)
 - **Messages between participants:** LiveKit data messages (reliable). The **sender** transmits the original text and source language. The **receiver's** orchestrator translates into the receiver's own language and plays TTS locally if their output preference includes audio. This means preferences never need to be shared between participants.
-- **TTS plays locally in the receiver's browser**, never published into the call (prevents echo into the other person's mic).
+- **TTS plays locally in the receiver's browser**, never published into the call. Local playback alone does **not** prevent echo: speakers leak into the receiver's live mic, and browser echo cancellation does not reliably cover `<audio>` playback. Therefore: **while TTS plays, the receiver's LiveKit mic is auto-muted** (and restored afterwards unless the user muted it themselves), and remote call audio is ducked to ~30% volume. The UI recommends headphones for audio-output users.
 - **ISL recognition runs entirely in the signer's browser.** No video frames leave the device for AI processing. Only the recognised phrase text is sent as a message.
 - **Voice commands are rule-based**, not LLM-based: fast, predictable, testable.
 
@@ -112,7 +112,7 @@ flowchart TD
 | LLM (assistant only) | Provider adapter; `LLM_PROVIDER` = `anthropic` or `openai_compatible` |
 | Storage | In-memory only (backend: active room codes; browser: transcript + ISL samples in localStorage) |
 
-Use current stable versions. Pin them in `package.json` and `requirements.txt`.
+Use current stable versions. Pin them in `package.json` and `requirements.txt`. (The dev machine runs Python 3.14 and Node 24; the pinned versions must have wheels and builds for these.)
 
 ---
 
@@ -122,7 +122,7 @@ Use current stable versions. Pin them in `package.json` and `requirements.txt`.
 vaanisetu/
 ├── SPEC.md
 ├── README.md
-├── frontend/
+├── frontend/                        # (repo root = this folder; no extra vaanisetu/ level)
 │   ├── index.html
 │   ├── package.json
 │   ├── vite.config.ts
@@ -183,7 +183,7 @@ Errors return a clear human-readable `message` the frontend can show and speak. 
 
 | Method | Route | Purpose |
 |---|---|---|
-| GET | `/api/health` | Returns `{ ok, capabilities: { livekit, stt, translate, tts, llm } }`, each `"live"` or `"not_configured"` based on which env vars are set |
+| GET | `/api/health` | Returns `{ ok, capabilities: { livekit, stt, translate, tts, llm } }`, each `"live"` or `"not_configured"` based on which env vars are set. (Sign capability is derived in the frontend: **Limited** if taught samples exist, else **Not configured**. If health is unreachable, all backend badges show **Unavailable**.) |
 | POST | `/api/calls` | Create a room. Returns `{ code }`: a random 6-digit numeric code stored in an in-memory set |
 | POST | `/api/calls/{code}/token` | Body `{ display_name }`. Validates the code exists and matches `^\d{6}$`. Returns `{ token, livekit_url }`. Token: identity = random UUID, name = display_name, grant = join only that room, TTL 2 hours |
 | POST | `/api/stt` | Multipart: `audio` (WAV), `language_code` (or `unknown` for auto-detect if provider supports it). Returns `{ status, text, language_code }`. Reject clips > 30 s or > 5 MB |
@@ -213,6 +213,16 @@ After the LLM responds: parse JSON safely; drop any `source_ids` not present in 
 ## 7. ISL Teach Mode (the honest sign-recognition approach)
 
 We have no ISL dataset today. Instead of faking recognition, the app lets a signer **teach it their own signs** and then recognises them during the call. This is real computer vision and real classification, scoped honestly.
+
+### Robustness rules (amendments)
+
+- **Trim** leading and trailing frames with no hands detected *before* resampling. Apply the "no hands in > 70% of frames" check to the raw, untrimmed capture.
+- **Handedness:** the selfie view mirrors MediaPipe's Left/Right labels. Use one convention (raw MediaPipe label, unmirrored video fed to the model) everywhere, in both Teach and Call.
+- **z coordinate:** down-weight it to 0.25 (it is noisy).
+- **Threshold:** the 95th-percentile leave-one-out distance × a safety factor of 1.2. Teach page includes a **"Test a sign"** box so the user can try random hand-waving before the call.
+- **Storage:** store only the resampled 32-frame vectors, rounded to 4 decimals, never raw frames (localStorage limit ≈ 5 MB). Show the storage used.
+- **Hidden video:** position the MediaPipe `<video>` offscreen (1×1 px, `opacity: 0`), never `display: none` (browsers throttle it). If the camera is off, the sign button shows "Camera off".
+- **Status mapping:** the classifier's `recognized` status maps to `success` in `AgentResult`.
 
 ### Required on-screen label (exact wording can be refined, meaning must not change)
 
@@ -277,6 +287,12 @@ Receiver pipeline (in the orchestrator): validate → append to transcript → t
 
 Keep a deduplication set of message ids.
 
+**Sender side:** the sender also appends its own outgoing message to its local transcript (otherwise summaries are one-sided).
+
+**Transcript lines** store `{ id, speaker, source, original_text, source_language_code, english_text?, ts }`. `english_text` is filled lazily (translate to `en-IN` when needed). The assistant receives English text so the quality gate's substring check compares like with like; the UI quotes the original line.
+
+**Transcript storage:** in memory only (React state). Not in localStorage. It is cleared when the tab closes or on **Clear transcript**; download only on explicit action.
+
 ### Internal orchestrator event shape
 
 ```ts
@@ -318,6 +334,11 @@ Flow: record → `/api/stt` in user's input language → if not English, `/api/t
 
 Match "repeat slowly" before "repeat". Unit-test the matcher with at least 25 phrases.
 
+**Amendments:**
+- **While "Hold for assistant" is held, the LiveKit mic is muted** (restored on release), so commands are not heard by the other person.
+- **Digit normalisation before `JOIN_CALL` matching:** convert Devanagari/Telugu/Tamil/Kannada/Bengali numerals to ASCII, and English number words ("four", "eight", "oh"/"zero") to digits, on both the raw STT text and the translated text. Accept a match from either.
+- Where Sarvam offers direct speech-to-English (speech-to-text-translate), the command path may use it instead of STT followed by translate.
+
 ---
 
 ## 10. Screens
@@ -342,7 +363,9 @@ Match "repeat slowly" before "repeat". Unit-test the matcher with at least 25 ph
 
 ## 11. Audio and TTS behaviour
 
-- `wavRecorder.ts`: capture mic via `getUserMedia` (separate from LiveKit is acceptable if mic sharing fails; prefer reusing the LiveKit mic track), downsample to 16 kHz mono, encode 16-bit PCM WAV.
+- `wavRecorder.ts`: capture mic via `getUserMedia` (separate from LiveKit is acceptable if mic sharing fails; prefer reusing the LiveKit mic track), downsample to 16 kHz mono, encode 16-bit PCM WAV. Record at the AudioContext's native rate and downsample in code (Firefox throws when a 16 kHz context is connected to a mic source). Use an AudioWorklet, not ScriptProcessor. If the LiveKit mic is muted (its track is silent), fall back to a separate `getUserMedia` stream for the clip.
+- Hold-to-talk keyboard handling: `preventDefault` on Space keydown, ignore key auto-repeat, stop on keyup **and** on blur.
+- TTS text over the provider's per-request character limit is split into sentence chunks and queued in order.
 - The LiveKit mic stays live as normal during the call; Hold to speak only **adds** a caption/translation of what was said. The other participant hears the natural voice plus, if their output includes audio and their language differs, the translated TTS afterwards. Document this behaviour in the README.
 - `ttsQueue.ts`: one item plays at a time; new items queue; **Pause**, **Resume**, **Stop** controls; never start TTS while the local user is holding any talk button; cache the last 10 delivered audio clips for replay.
 
@@ -378,9 +401,11 @@ SARVAM_API_KEY=
 
 LLM_PROVIDER=anthropic          # anthropic | openai_compatible
 LLM_API_KEY=
-LLM_MODEL=
+LLM_MODEL=                      # default for anthropic: claude-haiku-5-5 (fast)
 LLM_BASE_URL=                   # only for openai_compatible
 ```
+
+Room codes live in memory: run the backend with **one worker**. A backend restart invalidates open codes (documented limitation).
 
 `frontend/.env.example`:
 
@@ -406,6 +431,8 @@ Language list (`config/languages.ts`): English `en-IN`, Hindi `hi-IN`, Telugu `t
 | 5. Polish + resilience | 9:00–10:00 | Accessibility checklist, error states, preferences mid-call, call-end screen | Keyboard-only run-through; deny camera permission; kill backend mid-call |
 | 6. Deploy + record | 10:00–11:00 | HTTPS deployment or tunnel; **record the demo video** | Video recorded and watched once |
 | 7. Submit | 11:00–12:00 | README, screenshots, submission | Submitted |
+
+**If Phase 4 runs long:** cut `EXTRACT_DETAIL` first and keep `SUMMARIZE`. **Deployment:** prefer a `cloudflared` tunnel from the dev machine over Vercel + Render on the day. **Demo:** use two devices, or headphones on one; never two speakers in one room.
 
 **Hard rules:** record a rough backup demo video as soon as Phase 2 works end to end. Stop adding features at hour 10:00 no matter what. If Phase 3 overruns by more than 45 minutes, ship the hand-tracking overlay with sign recognition marked "Not configured" and move on.
 
