@@ -28,6 +28,7 @@ class Settings:
     llm_api_key: str
     llm_model: str
     llm_base_url: str
+    llm_reasoning_effort: str
 
     @property
     def livekit_configured(self) -> bool:
@@ -62,6 +63,7 @@ def load_settings() -> Settings:
         llm_api_key=_env("LLM_API_KEY"),
         llm_model=model,
         llm_base_url=_env("LLM_BASE_URL"),
+        llm_reasoning_effort=_env("LLM_REASONING_EFFORT").lower(),
     )
 
 

@@ -13,6 +13,7 @@ import {
 } from "@livekit/components-react";
 import { ConnectionState, DisconnectReason, Track } from "livekit-client";
 import {
+  Bot,
   Captions,
   CaptionsOff,
   Mic,
@@ -27,6 +28,8 @@ import {
   VideoOff,
   AudioLines,
 } from "lucide-react";
+import AssistantControl from "../components/AssistantControl";
+import AssistantPanel, { type PanelResult } from "../components/AssistantPanel";
 import Button from "../components/Button";
 import HoldButton from "../components/HoldButton";
 import MessagePanel from "../components/MessagePanel";
@@ -34,10 +37,12 @@ import PreferencesForm from "../components/PreferencesForm";
 import SignControl from "../components/SignControl";
 import { useAnnouncer } from "../delivery/announcer";
 import { CaptionBox, languageName } from "../delivery/captions";
+import { Speaker } from "../delivery/speaker";
 import { TtsQueue, type TtsState } from "../delivery/ttsQueue";
 import { useCapabilities } from "../lib/useCapabilities";
 import { WavRecorder } from "../media/wavRecorder";
 import { DATA_TOPIC, Orchestrator, encodeMessage } from "../orchestrator/orchestrator";
+import { useVoiceAssistant, type CommandHandlers } from "../orchestrator/useVoiceAssistant";
 import { usePreferences } from "../state/preferences";
 import { useTranscript } from "../state/transcript";
 import type { AiStatus } from "../types";
@@ -95,7 +100,7 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
   const navigate = useNavigate();
   const room = useRoomContext();
   const connection = useConnectionState();
-  const { prefs } = usePreferences();
+  const { prefs, update: updatePrefs } = usePreferences();
   const { entries, append, patch } = useTranscript();
   const { announce } = useAnnouncer();
   const caps = useCapabilities();
@@ -109,7 +114,17 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
   const [holding, setHolding] = useState(false);
   const [ai, setAi] = useState<{ status: AiStatus; detail?: string }>({ status: "idle" });
   const [ttsState, setTtsState] = useState<TtsState>({ playing: false, paused: false, queued: 0 });
+  const [showAssistant, setShowAssistant] = useState(false);
+  const [assistantBusy, setAssistantBusy] = useState(false);
+  const [results, setResults] = useState<PanelResult[]>([]);
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const confirmEndRef = useRef(confirmEnd);
+  confirmEndRef.current = confirmEnd;
+  const micEnabledRef = useRef(isMicrophoneEnabled);
+  micEnabledRef.current = isMicrophoneEnabled;
+  const assistantHoldingRef = useRef(false);
 
   const remote = remotes[0];
   const remoteCam = cameraTracks.find((t) => !t.participant.isLocal);
@@ -131,6 +146,7 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
     };
     return () => tts.dispose();
   }, [tts, setStatus, announce]);
+  const speaker = useMemo(() => new Speaker(tts, () => prefsRef.current), [tts]);
 
   const orch = useMemo(
     () =>
@@ -158,6 +174,7 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
   useEffect(() => {
     if (!ttsState.playing && ttsState.queued === 0) userOverride.current = false;
     if (userOverride.current) return;
+    if (assistantHoldingRef.current) return; // the assistant button owns the mic while held
     if (ttsState.playing && isMicrophoneEnabled && !autoMuted.current) {
       autoMuted.current = true;
       void localParticipant.setMicrophoneEnabled(false);
@@ -276,6 +293,115 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
     navigate("/end");
   };
 
+  // ---- Assistant (summary / questions), shared by the panel and voice commands ----
+  const runAssistant = async (action: "SUMMARIZE" | "EXTRACT_DETAIL" | "ANSWER_FROM_TRANSCRIPT", question?: string) => {
+    setShowAssistant(true);
+    setAssistantBusy(true);
+    try {
+      const res = await orch.ask(action, entriesRef.current, question);
+      const id = crypto.randomUUID();
+      const ts = new Date().toISOString();
+      if (!res.result) {
+        const shown = await speaker.say(res.error_message ?? "The assistant could not answer.");
+        setResults((r) => [{ id, ts, shown, error: true }, ...r]);
+        announce(shown.text, "assertive");
+        return;
+      }
+      const english = res.result.uncertain ? `Please verify. ${res.result.answer}` : res.result.answer;
+      const shown = await speaker.say(english);
+      setResults((r) => [{ id, ts, answer: res.result, shown }, ...r]);
+      announce(shown.text);
+    } finally {
+      setAssistantBusy(false);
+    }
+  };
+
+  // ---- Voice commands ("Hold for assistant") ----
+  const assistantMic = useRef<{ restore: boolean } | null>(null);
+  const setMic = async (on: boolean) => {
+    autoMuted.current = false;
+    if (ttsState.playing || ttsState.queued > 0) userOverride.current = true;
+    await localParticipant.setMicrophoneEnabled(on);
+  };
+  const commandHandlers: CommandHandlers = {
+    MUTE_MIC: async () => {
+      if (!micEnabledRef.current) return "Your microphone is already off.";
+      await setMic(false);
+      return "Microphone off.";
+    },
+    UNMUTE_MIC: async () => {
+      if (micEnabledRef.current) return "Your microphone is already on.";
+      await setMic(true);
+      return "Microphone on.";
+    },
+    TOGGLE_CAMERA: async (m) => {
+      const on = m.on ?? !isCameraEnabled;
+      await localParticipant.setCameraEnabled(on);
+      return on ? "Camera on." : "Camera off.";
+    },
+    TOGGLE_CAPTIONS: (m) => {
+      const on = m.on ?? !captionsOn;
+      setCaptionsOn(on);
+      return on ? "Captions on." : "Captions off.";
+    },
+    CHANGE_LANGUAGE: (m) => {
+      if (!m.language) return null;
+      updatePrefs({ output_language: m.language });
+      prefsRef.current = { ...prefsRef.current, output_language: m.language }; // speak the reply in it now
+      const name = languageName(m.language);
+      return `Language changed to ${name}. You will read and hear messages in ${name}.`;
+    },
+    REPEAT_MESSAGE: async () => {
+      await orch.repeat(false);
+      return orch.hasReceived ? null : "There is no message to repeat yet.";
+    },
+    REPEAT_SLOW: async () => {
+      await orch.repeat(true);
+      return orch.hasReceived ? null : "There is no message to repeat yet.";
+    },
+    SUMMARIZE: async () => {
+      await runAssistant("SUMMARIZE");
+      return null;
+    },
+    EXTRACT_DETAIL: async (m) => {
+      await runAssistant("EXTRACT_DETAIL", m.question);
+      return null;
+    },
+    END_CALL: () => {
+      setConfirmEnd(true);
+      return "End the call? Say yes or press Confirm.";
+    },
+    CONFIRM: async () => {
+      if (!confirmEndRef.current) return "There is nothing to confirm.";
+      await endCall();
+      return null;
+    },
+    CANCEL: () => {
+      if (!confirmEndRef.current) return "There is nothing to cancel.";
+      setConfirmEnd(false);
+      return "OK, staying in the call.";
+    },
+  };
+  const voice = useVoiceAssistant({
+    page: "call",
+    speaker,
+    tts,
+    handlers: commandHandlers,
+    // Mute the call mic while the assistant listens, so the other person doesn't hear the command.
+    onHoldStart: async () => {
+      assistantHoldingRef.current = true;
+      const on = micEnabledRef.current;
+      assistantMic.current = { restore: on };
+      if (on) await localParticipant.setMicrophoneEnabled(false);
+    },
+    onHoldEnd: async () => {
+      assistantHoldingRef.current = false;
+      const saved = assistantMic.current;
+      assistantMic.current = null;
+      if (saved?.restore) await localParticipant.setMicrophoneEnabled(true);
+    },
+  });
+
   const connected = connection === ConnectionState.Connected;
   const canSend = connected && !!remote;
   const disabledReason = !connected
@@ -293,6 +419,20 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
         : !canSend
           ? disabledReason
           : undefined;
+
+  const assistantDisabledReason =
+    sttState === "not_configured"
+      ? "Not configured: voice commands need speech recognition on the server."
+      : sttState === "unavailable"
+        ? "Voice commands unavailable (server unreachable)."
+        : undefined;
+  const llmState = caps === null ? "checking" : caps === "unavailable" ? "unavailable" : caps.llm;
+  const panelDisabledReason =
+    llmState === "not_configured"
+      ? "Summary is not configured in this prototype."
+      : llmState === "unavailable"
+        ? "The server can't be reached."
+        : undefined;
 
   const latestReceived = [...entries].reverse().find((e) => !e.is_local);
   const showSpeech = prefs.input_methods.includes("speech");
@@ -443,6 +583,16 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
                 />
               )}
 
+              <AssistantControl
+                holding={voice.holding}
+                busy={voice.busy}
+                last={voice.last}
+                disabledReason={assistantDisabledReason}
+                examples={`"repeat slowly", "summarise", "mute", "end call".`}
+                onStart={voice.start}
+                onEnd={() => void voice.end()}
+              />
+
               <div role="toolbar" aria-label="Call controls" className="flex flex-wrap gap-2">
                 <Button onClick={toggleMic} aria-pressed={!isMicrophoneEnabled}>
                   {isMicrophoneEnabled ? <Mic aria-hidden="true" className="h-5 w-5" /> : <MicOff aria-hidden="true" className="h-5 w-5" />}
@@ -468,6 +618,10 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
                   {ttsState.paused ? <Play aria-hidden="true" className="h-5 w-5" /> : <Pause aria-hidden="true" className="h-5 w-5" />}
                   {ttsState.paused ? "Resume audio" : "Pause audio"}
                 </Button>
+                <Button onClick={() => setShowAssistant((v) => !v)} aria-expanded={showAssistant} aria-controls="assistant-panel">
+                  <Bot aria-hidden="true" className="h-5 w-5" />
+                  Assistant panel
+                </Button>
                 <Button onClick={() => setShowPrefs((v) => !v)} aria-expanded={showPrefs} aria-controls="call-prefs">
                   <Settings aria-hidden="true" className="h-5 w-5" />
                   Preferences
@@ -489,7 +643,7 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
               className="rounded-lg border border-red-700 bg-white p-4"
             >
               <p id="end-title" className="font-medium">
-                End the call?
+                End the call? Press Confirm, or hold the assistant button and say "yes".
               </p>
               <div className="mt-2 flex gap-2">
                 <Button ref={confirmRef} variant="danger" onClick={endCall}>
@@ -507,6 +661,17 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
               </h2>
               <PreferencesForm compact idPrefix="call-pref" />
             </section>
+          )}
+
+          {showAssistant && (
+            <AssistantPanel
+              results={results}
+              entries={entries}
+              busy={assistantBusy}
+              disabledReason={panelDisabledReason}
+              onAsk={(action, q) => void runAssistant(action, q)}
+              onReadAloud={(r) => void speaker.say(r.shown.english, { force: true })}
+            />
           )}
         </div>
 

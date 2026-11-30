@@ -43,3 +43,9 @@ class TranslationProvider(Protocol):
 
 class TextToSpeechProvider(Protocol):
     async def synthesize(self, text: str, language_code: str, pace: float) -> TtsResult: ...
+
+
+class LlmProvider(Protocol):
+    async def complete_json(self, system: str, user: str, schema: dict) -> str:
+        """Return the model's raw text, which should be one JSON object matching `schema`."""
+        ...

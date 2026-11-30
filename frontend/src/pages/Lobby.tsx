@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { spellDigits } from "../agents/voiceCommand";
+import { Speaker } from "../delivery/speaker";
+import { TtsQueue } from "../delivery/ttsQueue";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { Copy, LogIn } from "lucide-react";
 import Button from "../components/Button";
@@ -58,6 +61,25 @@ export default function Lobby() {
   const [error, setError] = useState<string | null>(null);
 
   const validCode = /^\d{6}$/.test(code);
+
+  // Spoken readiness, if this user's output includes audio. Stops when leaving the lobby.
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const tts = useMemo(() => new TtsQueue(), []);
+  const [readyText, setReadyText] = useState<string | null>(null);
+  useEffect(() => {
+    if (!validCode || prefsRef.current.output_mode === "captions") return;
+    const abort = new AbortController();
+    const speaker = new Speaker(tts, () => prefsRef.current);
+    void speaker.say(`Ready to join call ${spellDigits(code)}. Press Join.`, { signal: abort.signal }).then((s) => {
+      if (!abort.signal.aborted) setReadyText(s.text);
+    });
+    return () => {
+      abort.abort();
+      tts.stop();
+    };
+  }, [tts, code, validCode]);
+  useEffect(() => () => tts.dispose(), [tts]);
 
   // Camera preview + mic level meter. Released when leaving the lobby so LiveKit can open them.
   useEffect(() => {
@@ -163,6 +185,7 @@ export default function Lobby() {
   return (
     <main className="mx-auto max-w-4xl space-y-6 p-4 sm:p-8">
       <h1 className="text-2xl font-bold">Ready to join</h1>
+      {readyText && prefs.output_mode !== "captions" && <p className="text-slate-800">{readyText}</p>}
 
       <section aria-labelledby="code-heading" className="flex flex-wrap items-center gap-4">
         <h2 id="code-heading" className="sr-only">

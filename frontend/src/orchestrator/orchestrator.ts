@@ -2,7 +2,9 @@
  * The orchestrator is the ONLY router between agents and delivery.
  * Agents never call each other; they return AgentResult and the orchestrator decides what to deliver.
  */
+import { askAssistant, MAX_ASSISTANT_LINES, type AssistantAnswer } from "../agents/assistant";
 import { recognizeSpeech } from "../agents/speechRecognition";
+import type { AssistantAction, AssistantLine } from "../lib/api";
 import { translateText } from "../agents/translation";
 import type { TtsQueue } from "../delivery/ttsQueue";
 import type { SignResult } from "../agents/signRecognition";
@@ -85,6 +87,16 @@ export function toTranscriptEntry(msg: ChatMessage, isLocal: boolean): Transcrip
     confidence: msg.confidence,
     ts: msg.ts,
   };
+}
+
+/** English text of a line if we already have it (no network). */
+export function englishOf(e: TranscriptEntry): string | undefined {
+  if (e.english_text) return e.english_text;
+  if (e.source_language_code.startsWith("en")) return e.original_text;
+  if (e.translation_status === "success" && e.translated_text && e.display_language?.startsWith("en")) {
+    return e.translated_text;
+  }
+  return undefined;
 }
 
 export function clampPace(p: number): number {
@@ -202,6 +214,49 @@ export class Orchestrator {
     }
     this.d.tts.stop();
     await this.deliver(this.lastReceivedId, { isNew: false, forceAudio: true, slow });
+  }
+
+  // ---------- Assistant ----------
+
+  /**
+   * Ask the Assistant Agent about the transcript. Lines are sent in English (filled lazily into
+   * `english_text`) so the server's quality gate compares like with like; the UI quotes originals.
+   */
+  async ask(
+    action: AssistantAction,
+    transcript: TranscriptEntry[],
+    question?: string,
+  ): Promise<AgentResult<AssistantAnswer>> {
+    this.d.setStatus("processing", action === "SUMMARIZE" ? "Summarising..." : "Looking in the transcript...");
+    const lines = await this.englishLines(transcript.slice(-MAX_ASSISTANT_LINES));
+    const res = await askAssistant(crypto.randomUUID(), action, lines, question);
+    if (res.result) {
+      this.d.setStatus(
+        res.result.uncertain ? "uncertain" : "done",
+        res.result.uncertain ? "Please verify: the assistant isn't sure about this answer." : undefined,
+      );
+    } else {
+      const msg = res.error_message ?? "The assistant could not answer.";
+      this.d.setStatus(res.status === "not_configured" ? "unavailable" : "uncertain", msg);
+    }
+    return res;
+  }
+
+  private async englishLines(entries: TranscriptEntry[]): Promise<AssistantLine[]> {
+    const english = await Promise.all(
+      entries.map(async (e) => {
+        const known = englishOf(e);
+        if (known) return known;
+        const tr = await translateText(e.id, e.original_text, e.source_language_code, "en-IN");
+        if (tr.status === "success" && tr.result) {
+          if (this.entries.has(e.id)) this.update(e.id, { english_text: tr.result.translated_text });
+          else this.d.patch(e.id, { english_text: tr.result.translated_text });
+          return tr.result.translated_text;
+        }
+        return e.original_text; // best effort; the quality gate will mark unsupported answers uncertain
+      }),
+    );
+    return entries.map((e, i) => ({ id: e.id, speaker: e.speaker, text: english[i], ts: e.ts }));
   }
 
   private async deliver(id: string, opts: DeliverOptions): Promise<void> {

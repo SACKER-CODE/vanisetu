@@ -94,6 +94,31 @@ export function postTts(text: string, languageCode: string, pace: number, signal
   });
 }
 
+export type AssistantAction = "SUMMARIZE" | "EXTRACT_DETAIL" | "ANSWER_FROM_TRANSCRIPT";
+export type AssistantLine = { id: string; speaker: string; text: string; ts: string };
+export type AssistantResponse = {
+  status: ProviderStatus;
+  answer: string;
+  source_ids: string[];
+  extracted_value?: string | null;
+  uncertain: boolean;
+  message?: string | null;
+};
+
+export function postAssistant(
+  action: AssistantAction,
+  transcript: AssistantLine[],
+  question?: string,
+  signal?: AbortSignal,
+): Promise<AssistantResponse> {
+  return request<AssistantResponse>("/api/assistant", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, transcript, ...(question ? { question } : {}) }),
+    signal,
+  });
+}
+
 export function createCall(): Promise<{ code: string }> {
   return request<{ code: string }>("/api/calls", { method: "POST" });
 }

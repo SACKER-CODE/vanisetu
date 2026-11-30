@@ -39,7 +39,14 @@ cd frontend
 npm test
 ```
 
-On Windows, run this from a path with an uppercase drive letter (`D:\...`, not `d:\...`); Vitest loads
+Backend tests (quality gate and assistant route):
+
+```bash
+cd backend
+python -m unittest discover -s tests
+```
+
+On Windows, run the frontend tests from a path with an uppercase drive letter (`D:\...`, not `d:\...`); Vitest loads
 duplicate modules on a lowercase drive and every suite fails with "Cannot read properties of undefined (reading 'config')".
 
 ### Testing a call on one machine
@@ -56,6 +63,23 @@ Start a call in one, join with the code in the other. Use headphones to avoid au
 - **Echo protection:** while read-aloud plays, your call mic is muted automatically and call audio is lowered to
   30%. Both return afterwards. If you change the mic yourself during playback, your choice is kept. Headphones are still recommended.
 - **Repeat slowly** asks Sarvam for pace 0.75 × your speech rate. It is real slower speech, not just a slower playback rate.
+
+## Voice commands and the assistant
+
+- **Hold for assistant** (violet, robot icon) is separate from **Hold to speak**. Normal conversation is never
+  treated as a command. While it is held, your call microphone is muted, so the other person doesn't hear the command.
+- Pipeline: record, speech-to-text in your language, translate to English if needed, then a **rule-based matcher**
+  (`src/agents/voiceCommand.ts`, no AI guessing). The orchestrator checks the command is valid on this screen, runs it,
+  and confirms on screen and (if your output includes audio) aloud, in your output language.
+- Home: "start a call" (the code is shown large and read digit by digit), "join call 4 8 2 1 9 0" (read back, then
+  "yes" or Confirm), "change language to Telugu". Indian-script numerals and number words ("four", "oh", "double
+  five") are understood.
+- In a call: mute / unmute, camera on/off, captions on/off, change language, repeat, repeat slowly, summarise,
+  questions ("when is the appointment?"), end call (asks for "yes" or Confirm).
+- **Assistant panel**: Summarise and Ask a question. Answers come only from this call's transcript, which is sent
+  in English with each request and not stored on the server. A server-side **quality gate** drops cited lines that
+  don't exist. If nothing valid is cited, or an extracted detail doesn't appear in a cited line, the answer is shown
+  as **Please verify**. Every answer quotes its source lines with timestamps.
 
 ## ISL Teach Mode (Limited prototype)
 
@@ -83,5 +107,10 @@ Start a call in one, join with the code in the other. Use headphones to avoid au
   when the source language is unknown, because only it supports `auto`.
 - Text-to-speech: model `bulbul:v3`, speaker `shubh`, `pace` 0.5 to 2.0, WAV output.
 - All 7 UI languages (en, hi, te, ta, kn, bn, mr) are supported by all three services.
+- LLM: `LLM_PROVIDER=anthropic` uses the official Anthropic Python SDK with structured JSON output (default model
+  `claude-haiku-5-5`). `LLM_PROVIDER=openai_compatible` posts to `{LLM_BASE_URL}/chat/completions` with a JSON-schema
+  response format. Our demo setup uses Gemini `gemini-3.1-flash-lite` via Google's OpenAI-compatible endpoint with
+  `LLM_REASONING_EFFORT=minimal`, which answers in about 2 s. `gemini-2.5-flash` is no longer offered to new keys, and
+  `gemini-3.8-flash` returned "high demand" errors during testing.
 
 API keys live only in `backend/.env` (git-ignored). Never put a secret in frontend code.

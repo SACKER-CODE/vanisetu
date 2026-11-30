@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from . import calls
 from .config import settings
+from .assistant import router as assistant_router
 from .speech import router as speech_router
 from .schemas import (
     Capabilities,
@@ -35,6 +36,7 @@ app.add_middleware(
 
 
 app.include_router(speech_router)
+app.include_router(assistant_router)
 
 
 @app.middleware("http")
