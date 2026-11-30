@@ -39,6 +39,61 @@ export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
   return request<HealthResponse>("/api/health", { signal });
 }
 
+export type ProviderStatus =
+  | "success"
+  | "partial"
+  | "low_confidence"
+  | "failed"
+  | "unsupported"
+  | "cancelled"
+  | "not_configured";
+
+export type SttResponse = { status: ProviderStatus; text: string; language_code: string | null; message?: string | null };
+export type TranslateResponse = {
+  status: ProviderStatus;
+  original_text: string;
+  translated_text?: string | null;
+  source_language_code: string;
+  target_language_code: string;
+  message?: string | null;
+};
+export type TtsResponse = {
+  status: ProviderStatus;
+  audio_base64?: string | null;
+  mime_type?: string | null;
+  message?: string | null;
+};
+
+export function postStt(audio: Blob, languageCode: string, signal?: AbortSignal): Promise<SttResponse> {
+  const form = new FormData();
+  form.append("audio", audio, "speech.wav");
+  form.append("language_code", languageCode);
+  return request<SttResponse>("/api/stt", { method: "POST", body: form, signal });
+}
+
+export function postTranslate(
+  text: string,
+  source: string,
+  target: string,
+  signal?: AbortSignal,
+): Promise<TranslateResponse> {
+  return request<TranslateResponse>("/api/translate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, source_language_code: source, target_language_code: target }),
+    signal,
+  });
+}
+
+export function postTts(text: string, languageCode: string, pace: number, signal?: AbortSignal): Promise<TtsResponse> {
+  return request<TtsResponse>("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, language_code: languageCode, pace }),
+    signal,
+  });
+}
+
 export function createCall(): Promise<{ code: string }> {
   return request<{ code: string }>("/api/calls", { method: "POST" });
 }

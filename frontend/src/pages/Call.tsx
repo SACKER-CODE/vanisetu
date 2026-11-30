@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   LiveKitRoom,
@@ -12,20 +12,39 @@ import {
   useTracks,
 } from "@livekit/components-react";
 import { ConnectionState, DisconnectReason, Track } from "livekit-client";
-import { Mic, MicOff, PhoneOff, Video, VideoOff } from "lucide-react";
-import Button from "../components/Button";
-import MessagePanel from "../components/MessagePanel";
-import { useAnnouncer } from "../delivery/announcer";
 import {
-  DATA_TOPIC,
-  createOutgoingMessage,
-  decodeMessage,
-  encodeMessage,
-  toTranscriptEntry,
-} from "../orchestrator/orchestrator";
+  Captions,
+  CaptionsOff,
+  Mic,
+  MicOff,
+  Pause,
+  PhoneOff,
+  Play,
+  Repeat,
+  Settings,
+  Snail,
+  Video,
+  VideoOff,
+  AudioLines,
+} from "lucide-react";
+import Button from "../components/Button";
+import HoldButton from "../components/HoldButton";
+import MessagePanel from "../components/MessagePanel";
+import PreferencesForm from "../components/PreferencesForm";
+import { useAnnouncer } from "../delivery/announcer";
+import { CaptionBox, languageName } from "../delivery/captions";
+import { TtsQueue, type TtsState } from "../delivery/ttsQueue";
+import { useCapabilities } from "../lib/useCapabilities";
+import { WavRecorder } from "../media/wavRecorder";
+import { DATA_TOPIC, Orchestrator, encodeMessage } from "../orchestrator/orchestrator";
 import { usePreferences } from "../state/preferences";
 import { useTranscript } from "../state/transcript";
+import type { AiStatus } from "../types";
 import { formatCode, type CallNavState } from "./Lobby";
+
+const MAX_CLIP_MS = 29_500;
+const MIN_CLIP_SEC = 0.4;
+const DUCK_VOLUME = 0.3;
 
 export default function Call() {
   const { code = "" } = useParams();
@@ -59,38 +78,95 @@ export default function Call() {
       className="min-h-screen bg-slate-50"
     >
       <CallView code={code} lost={lost} />
-      <RoomAudioRenderer />
     </LiveKitRoom>
   );
 }
+
+const STATUS_TEXT: Record<AiStatus, string> = {
+  idle: "AI: Ready",
+  processing: "AI: Processing",
+  uncertain: "AI: Uncertain",
+  unavailable: "AI: Unavailable",
+  done: "AI: Done",
+};
 
 function CallView({ code, lost }: { code: string; lost: boolean }) {
   const navigate = useNavigate();
   const room = useRoomContext();
   const connection = useConnectionState();
   const { prefs } = usePreferences();
-  const { entries, append } = useTranscript();
+  const { entries, append, patch } = useTranscript();
   const { announce } = useAnnouncer();
+  const caps = useCapabilities();
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled } = useLocalParticipant();
   const remotes = useRemoteParticipants();
   const cameraTracks = useTracks([Track.Source.Camera]);
+
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [showPrefs, setShowPrefs] = useState(false);
+  const [captionsOn, setCaptionsOn] = useState(prefs.output_mode !== "audio");
+  const [holding, setHolding] = useState(false);
+  const [ai, setAi] = useState<{ status: AiStatus; detail?: string }>({ status: "idle" });
+  const [ttsState, setTtsState] = useState<TtsState>({ playing: false, paused: false, queued: 0 });
   const confirmRef = useRef<HTMLButtonElement>(null);
 
   const remote = remotes[0];
   const remoteCam = cameraTracks.find((t) => !t.participant.isLocal);
   const localCam = cameraTracks.find((t) => t.participant.isLocal);
 
-  // Incoming messages: validate -> dedupe/append -> announce.
-  const { send } = useDataChannel(DATA_TOPIC, (msg) => {
-    const decoded = decodeMessage(msg.payload);
-    if (!decoded) return;
-    if (append(toTranscriptEntry(decoded, false))) {
-      announce(`${decoded.sender_name} says: ${decoded.original_text}`);
-    }
-  });
+  // Latest values for long-lived objects (orchestrator, TTS callbacks).
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const sendRef = useRef<((m: Uint8Array) => Promise<void>) | null>(null);
 
-  // Announce joins and leaves.
+  const setStatus = useCallback((status: AiStatus, detail?: string) => setAi({ status, detail }), []);
+
+  const tts = useMemo(() => new TtsQueue(), []);
+  useEffect(() => {
+    tts.onState = setTtsState;
+    tts.onError = (m) => {
+      setStatus("uncertain", m);
+      announce(m);
+    };
+    return () => tts.dispose();
+  }, [tts, setStatus, announce]);
+
+  const orch = useMemo(
+    () =>
+      new Orchestrator({
+        getPrefs: () => prefsRef.current,
+        publish: async (msg) => {
+          if (!sendRef.current) throw new Error("Not connected");
+          await sendRef.current(encodeMessage(msg));
+        },
+        append,
+        patch,
+        announce,
+        setStatus,
+        tts,
+      }),
+    [append, patch, announce, setStatus, tts],
+  );
+
+  const { send } = useDataChannel(DATA_TOPIC, (msg) => void orch.receive(msg.payload));
+  sendRef.current = (payload) => send(payload, { reliable: true, topic: DATA_TOPIC });
+
+  // ---- Echo protection: auto-mute my mic while read-aloud plays, restore afterwards. ----
+  const autoMuted = useRef(false);
+  const userOverride = useRef(false); // user toggled the mic during playback: respect it
+  useEffect(() => {
+    if (!ttsState.playing && ttsState.queued === 0) userOverride.current = false;
+    if (userOverride.current) return;
+    if (ttsState.playing && isMicrophoneEnabled && !autoMuted.current) {
+      autoMuted.current = true;
+      void localParticipant.setMicrophoneEnabled(false);
+    } else if (!ttsState.playing && ttsState.queued === 0 && autoMuted.current) {
+      autoMuted.current = false;
+      void localParticipant.setMicrophoneEnabled(true);
+    }
+  }, [ttsState.playing, ttsState.queued, isMicrophoneEnabled, localParticipant]);
+
+  // ---- Announcements ----
   const prevNames = useRef<Set<string>>(new Set());
   useEffect(() => {
     const now = new Set(remotes.map((p) => p.name || "The other person"));
@@ -108,18 +184,57 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
     if (confirmEnd) confirmRef.current?.focus();
   }, [confirmEnd]);
 
-  const sendText = async (text: string) => {
-    const msg = createOutgoingMessage({
-      sender_name: prefs.display_name.trim() || "Guest",
-      source: "text",
-      text,
-      source_language_code: prefs.input_language,
-    });
-    await send(encodeMessage(msg), { reliable: true, topic: DATA_TOPIC });
-    append(toTranscriptEntry(msg, true));
-  };
+  // ---- Hold to speak ----
+  const recorder = useMemo(() => new WavRecorder(), []);
+  const startPromise = useRef<Promise<boolean> | null>(null);
+  const clipTimer = useRef<number | null>(null);
+  useEffect(() => () => recorder.cancel(), [recorder]);
 
+  const stopSpeaking = useCallback(async () => {
+    if (clipTimer.current !== null) window.clearTimeout(clipTimer.current);
+    clipTimer.current = null;
+    setHolding(false);
+    tts.setHolding(false);
+    const started = await startPromise.current;
+    startPromise.current = null;
+    if (!started || !recorder.active) return;
+    const rec = await recorder.stop();
+    if (rec.durationSec < MIN_CLIP_SEC) {
+      const msg = "That was too short. Hold the button while you speak.";
+      setStatus("uncertain", msg);
+      announce(msg);
+      return;
+    }
+    await orch.handleSpeechClip(rec.blob);
+  }, [recorder, tts, orch, setStatus, announce]);
+
+  const startSpeaking = useCallback(() => {
+    setHolding(true);
+    tts.setHolding(true);
+    setStatus("processing", "Listening... release to send.");
+    const pub = localParticipant.getTrackPublication(Track.Source.Microphone);
+    const liveTrack = pub && !pub.isMuted ? pub.track?.mediaStreamTrack : null;
+    startPromise.current = recorder
+      .start(liveTrack)
+      .then(() => true)
+      .catch(() => {
+        const msg = "Microphone unavailable. Check browser permissions, or type your message.";
+        setStatus("unavailable", msg);
+        announce(msg, "assertive");
+        setHolding(false);
+        tts.setHolding(false);
+        return false;
+      });
+    clipTimer.current = window.setTimeout(() => {
+      announce("Maximum length reached. Sending.");
+      void stopSpeaking();
+    }, MAX_CLIP_MS);
+  }, [localParticipant, recorder, tts, setStatus, announce, stopSpeaking]);
+
+  // ---- Controls ----
   const toggleMic = async () => {
+    autoMuted.current = false; // a manual choice overrides auto-mute
+    if (ttsState.playing || ttsState.queued > 0) userOverride.current = true;
     try {
       await localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
       announce(isMicrophoneEnabled ? "Microphone off" : "Microphone on");
@@ -137,7 +252,24 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
     }
   };
 
+  const toggleCaptions = () => {
+    setCaptionsOn((v) => !v);
+    announce(captionsOn ? "Captions off" : "Captions on");
+  };
+
+  const togglePause = () => {
+    if (ttsState.paused) {
+      tts.resume();
+      announce("Audio resumed");
+    } else {
+      tts.pause();
+      announce("Audio paused");
+    }
+  };
+
   const endCall = async () => {
+    tts.stop();
+    recorder.cancel();
     announce("Call ended", "assertive");
     await room.disconnect();
     navigate("/end");
@@ -151,18 +283,46 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
       ? "Waiting for the other person to join."
       : undefined;
 
+  const sttState = caps === null ? "checking" : caps === "unavailable" ? "unavailable" : caps.stt;
+  const speechDisabledReason =
+    sttState === "not_configured"
+      ? "Speech is not configured on this server."
+      : sttState === "unavailable"
+        ? "Speech service unavailable (server unreachable)."
+        : !canSend
+          ? disabledReason
+          : undefined;
+
+  const latestReceived = [...entries].reverse().find((e) => !e.is_local);
+  const showSpeech = prefs.input_methods.includes("speech");
+  const showText = prefs.input_methods.includes("text");
+
   return (
     <div className="mx-auto flex max-w-7xl flex-col gap-4 p-3 sm:p-4">
+      <RoomAudioRenderer volume={ttsState.playing ? DUCK_VOLUME : 1} />
+
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-bold">
           Call <span className="font-mono tracking-widest">{formatCode(code)}</span>
         </h1>
-        <p role="status" className="rounded-full border border-slate-500 bg-white px-3 py-1 text-sm">
-          {connection === ConnectionState.Connected && "Connected"}
-          {connection === ConnectionState.Connecting && "Connecting..."}
-          {connection === ConnectionState.Reconnecting && "Connection lost, reconnecting..."}
-          {connection === ConnectionState.Disconnected && "Disconnected"}
-        </p>
+        <div className="flex flex-wrap gap-2">
+          <p
+            role="status"
+            className={`rounded-full border px-3 py-1 text-sm ${
+              ai.status === "uncertain" || ai.status === "unavailable"
+                ? "border-amber-700 bg-amber-50 text-amber-950"
+                : "border-slate-500 bg-white"
+            }`}
+          >
+            {STATUS_TEXT[ai.status]}
+          </p>
+          <p role="status" className="rounded-full border border-slate-500 bg-white px-3 py-1 text-sm">
+            {connection === ConnectionState.Connected && "Connected"}
+            {connection === ConnectionState.Connecting && "Connecting..."}
+            {connection === ConnectionState.Reconnecting && "Connection lost, reconnecting..."}
+            {connection === ConnectionState.Disconnected && "Disconnected"}
+          </p>
+        </div>
       </header>
 
       {lost && (
@@ -202,7 +362,36 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
               </div>
             )}
           </div>
-          {remote && <p className="text-sm text-slate-700">{remote.name || "The other person"}</p>}
+
+          <p className="flex flex-wrap items-center gap-x-2 text-sm text-slate-800">
+            <span>
+              <span className="font-medium">You speak:</span>{" "}
+              {prefs.input_language === "unknown" ? "Auto-detect" : languageName(prefs.input_language)}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              <span className="font-medium">You receive:</span> {languageName(prefs.output_language)} (
+              {prefs.output_mode === "both" ? "captions and audio" : prefs.output_mode})
+            </span>
+            <button
+              type="button"
+              className="min-h-11 px-2 font-medium text-blue-800 underline"
+              onClick={() => setShowPrefs(true)}
+            >
+              Change
+            </button>
+          </p>
+
+          {captionsOn && <CaptionBox entry={latestReceived} size={prefs.caption_size} />}
+
+          {ai.detail && (
+            <p className={`text-sm ${ai.status === "uncertain" || ai.status === "unavailable" ? "text-amber-950" : "text-slate-700"}`}>
+              {ai.detail}
+            </p>
+          )}
+          {autoMuted.current && ttsState.playing && (
+            <p className="text-sm text-slate-700">Your microphone is paused while audio plays.</p>
+          )}
 
           <div className="flex flex-wrap items-start gap-3">
             {/* Local video: small, beside the controls, never overlapping the remote video. */}
@@ -214,19 +403,67 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
               )}
             </div>
 
-            <div role="toolbar" aria-label="Call controls" className="flex flex-wrap gap-2">
-              <Button onClick={toggleMic} aria-pressed={!isMicrophoneEnabled}>
-                {isMicrophoneEnabled ? <Mic aria-hidden="true" className="h-5 w-5" /> : <MicOff aria-hidden="true" className="h-5 w-5" />}
-                {isMicrophoneEnabled ? "Mute mic" : "Unmute mic"}
-              </Button>
-              <Button onClick={toggleCam} aria-pressed={!isCameraEnabled}>
-                {isCameraEnabled ? <Video aria-hidden="true" className="h-5 w-5" /> : <VideoOff aria-hidden="true" className="h-5 w-5" />}
-                {isCameraEnabled ? "Camera off" : "Camera on"}
-              </Button>
-              <Button variant="danger" onClick={() => setConfirmEnd(true)}>
-                <PhoneOff aria-hidden="true" className="h-5 w-5" />
-                End call
-              </Button>
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              {showSpeech && (
+                <div>
+                  <HoldButton
+                    label="Hold to speak"
+                    holdingLabel="Listening... release to send"
+                    icon={<AudioLines aria-hidden="true" className="h-5 w-5" />}
+                    holding={holding}
+                    disabled={!!speechDisabledReason}
+                    describedBy={speechDisabledReason ? "speech-disabled" : "speech-help"}
+                    className={holding ? "border-green-900 bg-green-700 text-white" : "border-green-900 bg-green-50 text-green-950 hover:bg-green-100"}
+                    onStart={startSpeaking}
+                    onEnd={() => void stopSpeaking()}
+                  />
+                  {speechDisabledReason ? (
+                    <p id="speech-disabled" className="mt-1 text-sm text-slate-700">
+                      {sttState === "not_configured" ? "Not configured: " : ""}
+                      {speechDisabledReason}
+                    </p>
+                  ) : (
+                    <p id="speech-help" className="mt-1 text-sm text-slate-700">
+                      Hold with mouse or touch, or hold Space. Adds a caption and translation of what you say.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div role="toolbar" aria-label="Call controls" className="flex flex-wrap gap-2">
+                <Button onClick={toggleMic} aria-pressed={!isMicrophoneEnabled}>
+                  {isMicrophoneEnabled ? <Mic aria-hidden="true" className="h-5 w-5" /> : <MicOff aria-hidden="true" className="h-5 w-5" />}
+                  {isMicrophoneEnabled ? "Mute mic" : "Unmute mic"}
+                </Button>
+                <Button onClick={toggleCam} aria-pressed={!isCameraEnabled}>
+                  {isCameraEnabled ? <Video aria-hidden="true" className="h-5 w-5" /> : <VideoOff aria-hidden="true" className="h-5 w-5" />}
+                  {isCameraEnabled ? "Camera off" : "Camera on"}
+                </Button>
+                <Button onClick={toggleCaptions} aria-pressed={captionsOn}>
+                  {captionsOn ? <Captions aria-hidden="true" className="h-5 w-5" /> : <CaptionsOff aria-hidden="true" className="h-5 w-5" />}
+                  {captionsOn ? "Hide captions" : "Show captions"}
+                </Button>
+                <Button onClick={() => void orch.repeat(false)}>
+                  <Repeat aria-hidden="true" className="h-5 w-5" />
+                  Repeat
+                </Button>
+                <Button onClick={() => void orch.repeat(true)}>
+                  <Snail aria-hidden="true" className="h-5 w-5" />
+                  Repeat slowly
+                </Button>
+                <Button onClick={togglePause} aria-pressed={ttsState.paused} disabled={!ttsState.playing && !ttsState.paused}>
+                  {ttsState.paused ? <Play aria-hidden="true" className="h-5 w-5" /> : <Pause aria-hidden="true" className="h-5 w-5" />}
+                  {ttsState.paused ? "Resume audio" : "Pause audio"}
+                </Button>
+                <Button onClick={() => setShowPrefs((v) => !v)} aria-expanded={showPrefs} aria-controls="call-prefs">
+                  <Settings aria-hidden="true" className="h-5 w-5" />
+                  Preferences
+                </Button>
+                <Button variant="danger" onClick={() => setConfirmEnd(true)}>
+                  <PhoneOff aria-hidden="true" className="h-5 w-5" />
+                  End call
+                </Button>
+              </div>
             </div>
           </div>
 
@@ -249,9 +486,24 @@ function CallView({ code, lost }: { code: string; lost: boolean }) {
               </div>
             </div>
           )}
+
+          {showPrefs && (
+            <section id="call-prefs" aria-labelledby="call-prefs-heading" className="rounded-lg border border-slate-400 bg-white p-4">
+              <h2 id="call-prefs-heading" className="mb-3 text-lg font-semibold">
+                Preferences (apply immediately)
+              </h2>
+              <PreferencesForm compact idPrefix="call-pref" />
+            </section>
+          )}
         </div>
 
-        <MessagePanel entries={entries} canSend={canSend} disabledReason={disabledReason} onSend={sendText} />
+        <MessagePanel
+          entries={entries}
+          canSend={canSend}
+          showInput={showText}
+          disabledReason={disabledReason}
+          onSend={(t) => orch.sendText(t)}
+        />
       </div>
     </div>
   );

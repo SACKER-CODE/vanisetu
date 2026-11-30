@@ -47,4 +47,23 @@ duplicate modules on a lowercase drive and every suite fails with "Cannot read p
 Open http://localhost:5173 in a normal window and in an incognito window. Use a different name in each.
 Start a call in one, join with the code in the other. Use headphones to avoid audio feedback.
 
+## How speech works in a call
+
+- Your normal call microphone stays live. **Hold to speak** only *adds* a caption and translation of what you
+  said. The other person hears your natural voice, and then, if their output includes audio, the translated speech.
+- The **receiver** translates into their own language and plays read-aloud locally. Read-aloud is never sent
+  into the call.
+- **Echo protection:** while read-aloud plays, your call mic is muted automatically and call audio is lowered to
+  30%. Both return afterwards. If you change the mic yourself during playback, your choice is kept. Headphones are still recommended.
+- **Repeat slowly** asks Sarvam for pace 0.75 × your speech rate. It is real slower speech, not just a slower playback rate.
+
+## Provider notes (verified against docs.sarvam.ai, 2026-11-30)
+
+- Speech-to-text: `POST /speech-to-text`, model `saaras:v4`, `language_code` or `unknown` (auto-detect).
+- Translation: `sarvam-translate:v1` by default. In round-trip tests it kept the meaning best: "I need help,
+  please wait" came back unchanged, whereas `mayura:v1` produced "...while I assist you". `mayura:v1` is used only
+  when the source language is unknown, because only it supports `auto`.
+- Text-to-speech: model `bulbul:v3`, speaker `shubh`, `pace` 0.5 to 2.0, WAV output.
+- All 7 UI languages (en, hi, te, ta, kn, bn, mr) are supported by all three services.
+
 API keys live only in `backend/.env` (git-ignored). Never put a secret in frontend code.

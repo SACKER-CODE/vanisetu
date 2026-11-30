@@ -42,7 +42,14 @@ export type TranscriptEntry = {
   english_text?: string;
   confidence?: number;
   ts: string;
+  /** Receiver-side translation into the receiver's output language. */
+  translation_status?: "pending" | "success" | "not_needed" | "failed" | "unsupported" | "not_configured";
+  translated_text?: string;
+  display_language?: string;
+  translation_message?: string;
 };
+
+export type AiStatus = "idle" | "processing" | "uncertain" | "unavailable" | "done";
 
 export type OutputMode = "captions" | "audio" | "both";
 export type CaptionSize = "S" | "M" | "L" | "XL";

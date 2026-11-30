@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Hand, Keyboard, Mic, Send } from "lucide-react";
-import type { MessageSource, TranscriptEntry } from "../types";
+import { Send } from "lucide-react";
+import { SOURCE_META, captionText, languageName } from "../delivery/captions";
+import type { TranscriptEntry } from "../types";
 import Button from "./Button";
-
-const SOURCE_META: Record<MessageSource, { label: string; Icon: typeof Mic }> = {
-  speech: { label: "Spoken", Icon: Mic },
-  sign: { label: "Signed", Icon: Hand },
-  text: { label: "Typed", Icon: Keyboard },
-};
 
 function time(ts: string): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -16,11 +11,12 @@ function time(ts: string): string {
 type Props = {
   entries: TranscriptEntry[];
   canSend: boolean;
+  showInput: boolean;
   disabledReason?: string;
   onSend: (text: string) => Promise<void>;
 };
 
-export default function MessagePanel({ entries, canSend, disabledReason, onSend }: Props) {
+export default function MessagePanel({ entries, canSend, showInput, disabledReason, onSend }: Props) {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +52,7 @@ export default function MessagePanel({ entries, canSend, disabledReason, onSend 
         {entries.length === 0 && <li className="text-slate-600">No messages yet.</li>}
         {entries.map((m) => {
           const { label, Icon } = SOURCE_META[m.source];
+          const { main, original } = captionText(m);
           return (
             <li key={m.id} className={m.is_local ? "text-right" : ""}>
               <p className="text-sm text-slate-700">
@@ -71,13 +68,19 @@ export default function MessagePanel({ entries, canSend, disabledReason, onSend 
                   m.is_local ? "bg-blue-50 text-slate-900" : "bg-slate-100 text-slate-900"
                 }`}
               >
-                {m.original_text}
+                {main}
               </p>
+              {original && (
+                <p className="mt-1 text-sm text-slate-700">
+                  {languageName(m.source_language_code)}: {original}
+                </p>
+              )}
+              {m.translation_message && <p className="mt-1 text-sm text-amber-900">{m.translation_message}</p>}
             </li>
           );
         })}
       </ol>
-      <form onSubmit={submit} className="space-y-1 border-t border-slate-300 p-3">
+      {showInput && <form onSubmit={submit} className="space-y-1 border-t border-slate-300 p-3">
         <label htmlFor="message-input" className="block font-medium">
           Type a message
         </label>
@@ -106,7 +109,7 @@ export default function MessagePanel({ entries, canSend, disabledReason, onSend 
             {error}
           </p>
         )}
-      </form>
+      </form>}
     </section>
   );
 }

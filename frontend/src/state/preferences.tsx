@@ -8,7 +8,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   input_methods: ["speech", "text"],
   output_mode: "captions",
   output_language: "en-IN",
-  input_language: "en-IN",
+  input_language: "unknown", // auto-detect: forcing en-IN mis-transcribes other languages
   speech_rate: 1,
   caption_size: "L",
   high_contrast: false,
